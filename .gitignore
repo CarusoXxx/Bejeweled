@@ -5,29 +5,49 @@
 *.dll
 *.a
 *.lib
+*.exp
+*.pdb
+*.ilk
 
 # 编译目录
 build/
-build-gui/
+build-*/
+out/
 debug/
 release/
 
-# 编译日志
+# 编译日志与调试转储
 *.log
+*.stackdump
 
 # Qt 自动生成文件
 *.pro.user*
+*.pro.user
 .qmake.stash
-Makefile*
+.qmake.cache
+Makefile
+Makefile.*
 moc_*.cpp
+moc_*.h
 ui_*.h
 qrc_*.cpp
+object_script.*
+*.moc
 
-# IDE 配置
+# IDE / 编辑器配置
 .vscode/
 .idea/
+.qtcreator/
+CMakeLists.txt.user
 *.sln
 *.vcxproj*
+*.code-workspace
+
+# 测试与脚本生成的临时文件
+tests/*.exe
+tests/*.o
+__pycache__/
+*.pyc
 
 # 系统文件
 Thumbs.db

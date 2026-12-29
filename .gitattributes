@@ -1,0 +1,14 @@
+# 源码、文档统一使用 LF 换行；Windows 批处理保持 CRLF。
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# 二进制资源不做换行转换 / 合并
+*.wav binary
+*.docx binary
+*.png binary
+*.jpg binary
+*.ico binary
+
+# GitHub 统计时把生成的内置音效视为资源文件
+resources/sounds/*.wav linguist-generated=true

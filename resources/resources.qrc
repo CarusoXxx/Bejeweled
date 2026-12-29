@@ -1,0 +1,12 @@
+<RCC>
+    <qresource prefix="/">
+        <file>sounds/bgm.wav</file>
+        <file>sounds/match.wav</file>
+        <file>sounds/combo.wav</file>
+        <file>sounds/special.wav</file>
+        <file>sounds/rainbow.wav</file>
+        <file>sounds/invalid.wav</file>
+        <file>sounds/tool.wav</file>
+        <file>sounds/win.wav</file>
+    </qresource>
+</RCC>
