@@ -13,12 +13,15 @@ INCLUDEPATH += src/core src/gui
 
 HEADERS += \
     src/core/game.h \
+    src/core/shop.h \
     src/gui/ui.h
 
 SOURCES += \
     src/core/game.cpp \
+    src/core/shop.cpp \
     src/gui/main.cpp \
-    src/gui/ui.cpp
+    src/gui/ui.cpp \
+    src/gui/shop_ui.cpp
 
 RESOURCES += resources/resources.qrc
 
