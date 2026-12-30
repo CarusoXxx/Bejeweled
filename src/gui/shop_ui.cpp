@@ -9,7 +9,6 @@ void Window::loadPlayer()
         player.bought[i] = qBound(0, prefs.value("shop/stock/" + QString::number(i), 0).toInt(), MAX_STOCK);
     for (int i = 0; i < 5; i++)
         player.firstWin[i] = prefs.value("shop/firstWin/" + QString::number(i), false).toBool();
-    player.coins = 1000; // 临时测试金币
 }
 
 void Window::savePlayer()
