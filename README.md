@@ -192,3 +192,7 @@ python tools\generate_sounds.py
 - [图形界面与交互说明](docs/gui.md)
 - [开发文档：数据结构、核心函数与编码约定](docs/development.md)
 - [课程需求文档](docs/requirements.docx)
+
+## 金币及商城专属道具（新增）
+
+玩家通关获得金币，进入商城购买道具。免费基础额度与长期购买库存合并显示并优先扣免费额度；增加步数、撤销、自由交换、宝石变色为购买专属道具。详细规则、代码阅读、运行及测试见 [商城开发说明（面向 Java 初学者）](docs/shop_guide.md)。

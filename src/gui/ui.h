@@ -1,6 +1,7 @@
 #pragma once
 
 #include "game.h"
+#include "shop.h"
 
 #include <QtWidgets>
 
@@ -29,7 +30,8 @@ class Window : public QWidget
         Pause,
         Win,
         Loss,
-        Ranks
+        Ranks,
+        Shop
     };
 
     // ------------------------------------------------------------ 状态数据
@@ -39,11 +41,24 @@ class Window : public QWidget
     GameState shown{};             // 当前屏幕上显示的动画快照
     QSettings prefs;               // 主题、解锁进度、排行榜、存档等本地配置
 
+    // 新增商城数据（长期库存与单局状态分别记录）。
+    PlayerData player;
+    ItemState items;
+    Page shopBack = Home;
+    int winReward = 0;
+    bool savedCurrent = false;
+    void loadPlayer();
+    void savePlayer();
+    void invalidateSavedGame();
+    void openShop(Page back);
+    void finishAction();
+    void drawShop(QPainter &p);
+
     int skin = 0;       // 当前主题下标 0～3
     int unlocked = 0;   // 已解锁到的最远关卡下标
     int rankLevel = 0;  // 排行榜当前查看的关卡
     int selected = -1;  // 已选中的棋盘格（0～63），-1 表示无
-    int tool = -1;      // 当前道具：0 破碎锤、1 范围炸弹、2 重排、3 提示
+    int tool = -1;      // 当前道具：0 锤、1 炸弹、2 重排、3 提示、6 自由交换、7 宝石变色
     int ha = -1, hb = -1; // 提示高亮的两格
     int from = -1, to = -1; // 正在播放交换动画的两格
 

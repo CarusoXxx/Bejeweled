@@ -4,6 +4,9 @@
 #include <QMediaPlayer>
 #include <QSoundEffect>
 #include <cmath>
+#include <algorithm>
+#include <QDataStream>
+#include <QCryptographicHash>
 
 // ============================================================================
 //  棱光之旅 —— Qt 图形界面实现
@@ -104,6 +107,7 @@ Window::Window() : prefs(QSettings::IniFormat, QSettings::UserScope, "PrismCours
     unlocked = qBound(0, prefs.value("open").toInt(), 4);
     if (!loadLevels("levels.txt", levels, 5))
         loadDefaultLevels(levels);
+    loadPlayer();
     onDrop = capture;
     onSound = beep;
     connect(&timer, &QTimer::timeout, this, [this] { tick(); });
@@ -157,6 +161,9 @@ void Window::resetChoice()
 // 开始指定关卡：重置游戏状态并启动秒表。
 void Window::begin(int n)
 {
+    resetItems(items);
+    savedCurrent = false;
+    winReward = 0;
     startLevel(g, levels, n);
     shown = g;
     page = Play;
@@ -176,7 +183,6 @@ QString Window::key()
 void Window::finish()
 {
     timer.stop();
-    clock.stop();
     hits.clear();
     frames.clear();
     g.busy = false;
@@ -186,6 +192,11 @@ void Window::finish()
     if (g.score >= levels[g.level].targetScore)
     {
         page = Win;
+        clock.stop();
+        invalidateSavedGame();
+        winReward = rewardCoins(player, g.level, g.score);
+        savePlayer();
+        clearHistory(items);
         beep(SOUND_WIN);
         rankLevel = g.level;
         unlocked = qMax(unlocked, qMin(4, g.level + 1));
@@ -212,7 +223,12 @@ void Window::finish()
         prefs.sync();
     }
     else if (mode == 1 ? timeLeft <= 0 : !g.movesLeft)
+    {
         page = Loss;
+        clock.stop();
+        invalidateSavedGame();
+        clearHistory(items);
+    }
 }
 
 // ------------------------------------------------------------ 4. 动画播放与棋盘操作
@@ -238,38 +254,52 @@ void Window::tick()
 // 玩家点击棋盘第 i 格：根据当前是否选中道具，执行交换 / 使用道具 / 重排。
 void Window::act(int i)
 {
-    if (g.busy || page != Play)
-        return;
+    if (g.busy || page != Play || i < 0 || i >= 64) return;
     ha = hb = -1;
     note.clear();
-    if (tool < 0)
+
+    // 变色道具先选择普通宝石，再点击右侧的目标颜色，不立即扣库存。
+    if (tool == 7)
     {
-        if (selected == i)
+        if (!canUseItem(g, player, items, ITEM_COLOR)) { resetChoice(); return; }
+        if (g.special[i/8][i%8] != NORMAL || g.board[i/8][i%8] == SHOULD_DELETE)
         {
             selected = -1;
+            note = "只能选择普通宝石";
             return;
         }
-        if (selected < 0 || abs(selected / 8 - i / 8) + abs(selected % 8 - i % 8) != 1)
+        selected = i;
+        return;
+    }
+
+    // 自由交换与普通交换共用选中、交换动画和后续消除流程。
+    if (tool < 0 || tool == 6)
+    {
+        bool free = tool == 6;
+        if (free && !canUseItem(g, player, items, ITEM_SWAP)) { resetChoice(); return; }
+        if (selected == i) { selected = -1; return; }
+        if (selected < 0 || (!free && abs(selected/8-i/8)+abs(selected%8-i%8)!=1))
         {
             selected = i;
             return;
         }
         from = selected;
         to = i;
-        auto swapped = g;
-        std::swap(swapped.board[from / 8][from % 8], swapped.board[i / 8][i % 8]);
-        std::swap(swapped.special[from / 8][from % 8], swapped.special[i / 8][i % 8]);
-        bool rainbow = g.special[from / 8][from % 8] == RAINBOW || g.special[i / 8][i % 8] == RAINBOW;
+        GameState swapped = g;
+        std::swap(swapped.board[from/8][from%8], swapped.board[i/8][i%8]);
+        std::swap(swapped.special[from/8][from%8], swapped.special[i/8][i%8]);
         frames.append(Frame{swapped, 0});
-        if (trySwap(g, from / 8, from % 8, i / 8, i % 8))
+
+        bool success;
+        if (free)
+            success = freeMove(g, player, items, from/8, from%8, i/8, i%8);
+        else
+            success = ordinaryMove(g, items, from/8, from%8, i/8, i%8, mode == 1);
+
+        if (success)
         {
-            if (mode == 0)
-                --g.movesLeft;
-            g.comboRound = 0;
-            if (rainbow)
-                beep(SOUND_RAINBOW);
-            while (resolveMatches(g) > 0)
-                dropAndRefill(g);
+            invalidateSavedGame();
+            if (free) { savePlayer(); beep(SOUND_TOOL); }
         }
         else
         {
@@ -277,33 +307,44 @@ void Window::act(int i)
             frames.append(Frame{g, 0});
         }
     }
-    else if (tool == 0)
+    else if (tool >= 0 && tool <= 2)
     {
+        if (!useBasicItem(g, player, items, tool, i/8, i%8))
+        {
+            resetChoice();
+            return;
+        }
+        invalidateSavedGame();
+        savePlayer();
         beep(SOUND_TOOL);
-        useHammer(g, i / 8, i % 8);
+        if (tool == 2) frames.append(Frame{g, 3});
     }
-    else if (tool == 1)
-    {
-        beep(SOUND_TOOL);
-        useBomb(g, i / 8, i % 8);
-    }
-    else
-    {
-        reshuffle(g);
-        --g.reshuffleItem;
-        beep(SOUND_TOOL);
-        frames.append(Frame{g, 3});
-    }
-    resetChoice();
-    if (isDeadlock(g))
+    else return;
+
+    selected = tool = ha = hb = -1;
+    finishAction();
+}
+
+// 每次操作后统一检查死局，再播放已有动画；没有动画直接结算。
+void Window::finishAction()
+{
+    bool active = g.score < levels[g.level].targetScore && (mode == 1 ? timeLeft > 0 : g.movesLeft > 0);
+    if (active && isDeadlock(g))
     {
         reshuffle(g);
         frames.append(Frame{g, 3});
         note = "无可用交换，已自动重排";
     }
-    g.busy = true;
-    elapsed.restart();
-    timer.start(16);
+    if (frames.isEmpty())
+    {
+        finish();
+    }
+    else
+    {
+        g.busy = true;
+        elapsed.restart();
+        timer.start(16);
+    }
 }
 
 // ------------------------------------------------------------ 5. 存档与恢复
@@ -320,9 +361,23 @@ void Window::save()
     for (auto &row : g.special)
         for (int v : row)
             out << v;
+    // 新增字段追加到原格式末尾，旧版存档仍可读取。
+    out << quint32(0x53484F51) << g.comboRound; // 新版商城存档有7种道具
+    for (int i = 0; i < ITEM_COUNT; i++) out << items.used[i];
+    bool hasHistory = !items.history.empty() && !items.used[ITEM_UNDO];
+    out << hasHistory;
+    if (hasHistory)
+    {
+        // 每局只允许撤销一次，存档只需保存栈顶。
+        GameState before = items.history.top();
+        out << before.score << before.movesLeft << before.comboRound << before.swapA << before.swapB;
+        for (int r=0; r<ROWS; r++)
+            for (int c=0; c<COLS; c++) out << before.board[r][c] << before.special[r][c];
+    }
     prefs.setValue("slot", data + QCryptographicHash::hash(data, QCryptographicHash::Sha256));
     prefs.sync();
-    note = prefs.status() == QSettings::NoError ? "进度已保存" : "写入失败";
+    savedCurrent = prefs.status() == QSettings::NoError;
+    note = savedCurrent ? "进度已保存" : "写入失败";
 }
 
 // 读取存档并校验哈希、关卡配置、棋盘范围与死局状态。
@@ -336,7 +391,8 @@ void Window::restore()
         return;
     }
     note = "存档损坏或关卡配置已变更";
-    auto data = raw.chopped(qMin(32, raw.size()));
+    if (raw.size() < 32) return;
+    auto data = raw.chopped(32);
     if (raw.right(32) != QCryptographicHash::hash(data, QCryptographicHash::Sha256))
         return;
     QDataStream in(data);
@@ -344,7 +400,7 @@ void Window::restore()
     int n = 0;
     in >> s.level >> n >> s.score >> s.movesLeft >> s.gemTypes >> s.hammer >> s.bomb >> s.reshuffleItem >> s.hint;
     if (s.level < 0 || s.level > n || n > 4 || s.gemTypes != levels[s.level].gemTypes || s.movesLeft <= 0 ||
-        s.movesLeft > levels[s.level].moves || s.score < 0 || s.score >= levels[s.level].targetScore ||
+        qint64(s.movesLeft) > qint64(levels[s.level].moves) + 5 || s.score < 0 || s.score >= levels[s.level].targetScore ||
         unsigned(s.hammer) > 2 || unsigned(s.hint) > 2 || unsigned(s.bomb) > 1 || unsigned(s.reshuffleItem) > 1)
         return;
     for (auto &row : s.board)
@@ -354,22 +410,57 @@ void Window::restore()
             if (v < 0 || v >= s.gemTypes)
                 return;
         }
-    for (auto &row : s.special)
-        for (int &v : row)
+    if (!in.atEnd()) // 兼容最早没有特殊宝石字段的存档
+    {
+        for (auto &row : s.special)
+            for (int &v : row)
+            {
+                in >> v;
+                if (v < NORMAL || v > RAINBOW) return;
+            }
+    }
+    ItemState loaded;
+    if (!in.atEnd())
+    {
+        quint32 version = 0;
+        bool hasHistory = false;
+        in >> version >> s.comboRound;
+        if ((version != 0x53484F50 && version != 0x53484F51) || s.comboRound < 0) return;
+        // 老版只有6个使用标记；新增的变色道具默认未使用。
+        int savedItemCount = version == 0x53484F50 ? 6 : ITEM_COUNT;
+        for (int i=0; i<savedItemCount; i++) in >> loaded.used[i];
+        if (loaded.used[0] || loaded.used[1] || loaded.used[2]) return;
+        in >> hasHistory;
+        if (hasHistory)
         {
-            if (in.atEnd()) // 旧存档没有特殊宝石字段，按普通宝石处理
-                continue;
-            in >> v;
-            if (v < NORMAL || v > RAINBOW)
+            GameState before = s;
+            in >> before.score >> before.movesLeft >> before.comboRound >> before.swapA >> before.swapB;
+            if (loaded.used[ITEM_UNDO] || before.score < 0 || before.score > s.score ||
+                qint64(before.movesLeft) != qint64(s.movesLeft) + 1 || before.comboRound < 0 ||
+                before.swapA < -1 || before.swapA >= 64 || before.swapB < -1 || before.swapB >= 64)
                 return;
+            for (int r=0; r<ROWS; r++)
+                for (int c=0; c<COLS; c++)
+                {
+                    in >> before.board[r][c] >> before.special[r][c];
+                    if (before.board[r][c] < 0 || before.board[r][c] >= s.gemTypes ||
+                        before.special[r][c] < NORMAL || before.special[r][c] > RAINBOW) return;
+                }
+            if (isDeadlock(before)) return;
+            for (int i=0; i<64; i++) if (isMatched(before,i/8,i%8)) return;
+            loaded.history.push(before);
         }
-    if (in.status() != QDataStream::Ok || !in.atEnd() || isDeadlock(s))
-        return;
-    for (int i = 0; i < 64; i++)
-        if (isMatched(s, i / 8, i % 8))
-            return;
+    }
+    if (qint64(s.movesLeft) > qint64(levels[s.level].moves) + (loaded.used[ITEM_STEPS] ? 5 : 0) ||
+        in.status() != QDataStream::Ok || !in.atEnd() || isDeadlock(s)) return;
+    for (int i=0; i<64; i++)
+        if (isMatched(s,i/8,i%8)) return;
     unlocked = qMax(unlocked, n);
     shown = g = s;
+    items = loaded;
+    mode = 0; // 原项目只允许步数模式存档
+    savedCurrent = true;
+    winReward = 0;
     page = Play;
     resetChoice();
     timeLeft = limit(s.level);
@@ -433,35 +524,96 @@ void Window::keyPressEvent(QKeyEvent *e)
 }
 
 // 按钮操作编号：
-//   1～12 页面 / 系统按钮；20～23 道具；30～34 开始关卡；
+//   1～14 页面 / 系统按钮；20～27 道具；30～34 开始关卡；
 //   50～54 切换排行榜关卡；100～103 切换主题。
 void Window::action(int id)
 {
+    if (g.busy) return;
     note.clear();
-    if (id >= 100)
+    // 200~206：七种商城商品购买按钮。
+    if (id >= 200 && id < 200 + ITEM_COUNT && page == Shop)
+    {
+        if (buyItem(player, id - 200))
+        {
+            note = "购买成功";
+            savePlayer();
+        }
+        else note = "金币不足或库存已满";
+    }
+    else if (id == 13 && (page == Home || page == Pause || page == Play)) openShop(page);
+    else if (id == 14 && page == Shop) { page = shopBack; resetChoice(); }
+    else if (id >= 100 && id <= 103 && page == Home)
     {
         skin = id - 100;
         prefs.setValue("theme", skin);
     }
-    else if (id >= 50)
+    else if (id >= 50 && id <= 54 && page == Ranks)
         rankLevel = id - 50;
-    else if (id >= 30)
+    else if (id >= 30 && id <= 34 && id - 30 <= unlocked)
         begin(id - 30);
-    else if (id >= 20)
+    // 300~306 对应颜色编号0~6；307取消变色。
+    else if (id == 307 && page == Play && tool == 7)
+        resetChoice();
+    else if (id >= 300 && id < 307 && page == Play && tool == 7)
+    {
+        int color = id - 300;
+        if (selected < 0 || selected >= 64 || color >= g.gemTypes)
+        {
+            note = "请先选择普通宝石";
+            return;
+        }
+        int r = selected / 8;
+        int c = selected % 8;
+        // 先录入变色画面，后面的消除动画由原回调自动记录。
+        GameState changed = g;
+        changed.board[r][c] = color;
+        frames.append(Frame{changed, 3});
+        if (!recolorGem(g, player, items, r, c, color))
+        {
+            frames.removeLast();
+            note = "请选择与原宝石不同的可用颜色";
+            return;
+        }
+        invalidateSavedGame();
+        savePlayer();
+        beep(SOUND_TOOL);
+        selected = tool = ha = hb = -1;
+        finishAction();
+    }
+    else if (id >= 20 && id <= 27 && page == Play)
     {
         selected = ha = hb = -1;
-        tool = tool == id - 20 ? -1 : id - 20;
-        if (tool == 2)
-            act(0);
-        if (tool == 3)
+        int k = id - 20;
+        tool = tool == k ? -1 : k;
+        if (k == 3)
         {
             tool = -1;
-            if (hintPair(g, ha, hb))
+            if (g.hint > 0 && hintPair(g, ha, hb))
             {
-                --g.hint;
+                g.hint--;
                 shown = g;
+                invalidateSavedGame();
             }
         }
+        else if (k == 4 || k == 5)
+        {
+            tool = -1;
+            bool success = false;
+            if (k == 4 && mode == 0) success = addSteps(g, player, items);
+            if (k == 5) success = undoMove(g, player, items);
+            if (success)
+            {
+                invalidateSavedGame();
+                savePlayer();
+                beep(SOUND_TOOL);
+                if (k == 5) frames.append(Frame{g, 3});
+                finishAction();
+            }
+        }
+        else if (k == 2 && tool == 2) act(0);
+        else if (k == 6 && !canUseItem(g, player, items, ITEM_SWAP)) tool = -1;
+        else if (k == 7 && !canUseItem(g, player, items, ITEM_COLOR)) tool = -1;
+        else if (k <= 1 && !canUseItem(g, player, items, k)) tool = -1;
     }
     else
         switch (id)
@@ -477,6 +629,7 @@ void Window::action(int id)
             break;
         case 4:
             page = Home;
+            savedCurrent = false;
             resetChoice();
             break;
         case 5:
@@ -673,6 +826,7 @@ void Window::board(QPainter &p)
 {
     label(p, {60, 30, 230, 50}, QString("第  %1  关").arg(g.level + 1), 28, "", true);
     button(p, {504, 32, 142, 46}, "暂停  Ⅱ", 5);
+    button(p, {696, 32, 284, 46}, QString("商城 · %1 金币").arg(player.coins), 13);
     box(p, {58, 96, 600, 600}, QColor(t.panel));
     double u = frames.isEmpty() ? 0 : qMin(1., elapsed.elapsed() / double(duration()));
     int kind = frames.isEmpty() ? -1 : frames.first().kind;
@@ -735,12 +889,38 @@ void Window::board(QPainter &p)
         p.fillRect(724, 306, 228, 7, QColor(127, 127, 127, 70));
         p.fillRect(724, 306, qMin(228, 228 * timeLeft / cap), 7, QColor(timeLeft <= 10 ? "#fa415d" : t.accent));
     }
-    QStringList names = {"破碎锤", "范围炸弹", "随机重排", "提示"};
-    int stock[] = {shown.hammer, shown.bomb, shown.reshuffleItem, shown.hint};
-    for (int k = 0; k < 4; k++)
-        button(p, {696, 382 + k * 74, 284, 58}, names[k] + "     × " + QString::number(stock[k]), 20 + k, tool == k,
-               stock[k] > 0);
-    QString msg = tool >= 0 ? "点击使用道具，右键取消" : "依次点击相邻宝石进行交换";
+    if (tool == 7)
+    {
+        // 只提供本关配置允许的颜色，未选宝石或同色时按钮不可用。
+        QStringList colors = {"红色", "橙色", "黄色", "绿色", "蓝色", "紫色", "白色"};
+        for (int color=0; color<g.gemTypes; color++)
+        {
+            int y = 365 + color*39;
+            bool enabled = selected >= 0 && g.board[selected/8][selected%8] != color;
+            button(p, {696, y, 284, 34}, colors[color], 300+color, false, enabled);
+            gem(p, QPointF(723, y+17), color, 12, skin);
+        }
+        button(p, {696, 638, 284, 34}, "取消变色", 307);
+    }
+    else
+    {
+        QStringList names = {"破碎锤", "范围炸弹", "随机重排", "提示", "步数增加", "撤销操作", "自由交换", "宝石变色"};
+        for (int k=0; k<8; k++)
+        {
+            int id = k < 3 ? k : k - 1; // 提示不属于商城，后面的编号需减1
+            int count = k == 3 ? shown.hint : itemCount(shown, player, id);
+            bool enabled = k == 3 ? shown.hint > 0 : canUseItem(g, player, items, id);
+            QString text = names[k] + " ×" + QString::number(count);
+            if (k >= 4 && items.used[id]) text = names[k] + "（已用）";
+            if (k == 4 && mode == 1) { enabled = false; text = "步数增加（步数模式）"; }
+            button(p, {696, 365+k*39, 284, 34}, text, 20+k, tool==k, enabled);
+        }
+    }
+    QString msg = "依次点击相邻宝石进行交换";
+    if (tool == 7)
+        msg = selected < 0 ? "请点击一颗普通宝石，右键取消" : "请在右侧选择目标颜色，右键取消";
+    else if (tool == 6) msg = "选择两颗宝石自由交换，右键取消";
+    else if (tool >= 0) msg = "点击使用道具，右键取消";
     if (!note.isEmpty())
         msg = note;
     if (g.busy && shown.comboRound > 1)
@@ -801,14 +981,16 @@ void Window::paintEvent(QPaintEvent *)
             label(p, r.adjusted(0, 83, 0, -13), skins[i].name, 18, skins[i].ink, true);
         }
         button(p, {300, 502, 440, 64}, "选择关卡    →", 1, true);
-        button(p, {300, 586, 210, 54}, "读取进度", 2);
-        button(p, {530, 586, 210, 54}, "排行榜", 3);
+        button(p, {180, 586, 210, 54}, "读取进度", 2);
+        button(p, {415, 586, 210, 54}, "排行榜", 3);
+        button(p, {650, 586, 210, 54}, QString("商城 · %1 金币").arg(player.coins), 13);
         button(p, {296, 680, 152, 44}, muted ? "音乐：关" : "音乐：开", 9);
         button(p, {460, 680, 120, 44}, "退出", 8);
         button(p, {600, 680, 140, 44}, isFullScreen() ? "退出全屏" : "全屏", 12);
         label(p, {0, 645, 1040, 32}, note, 15);
         return;
     }
+    if (page == Shop) { drawShop(p); return; }
     button(p, {48, 38, 150, 48}, "‹  主菜单", 4);
     if (page == Levels)
     {
@@ -882,6 +1064,11 @@ void Window::paintEvent(QPaintEvent *)
                : page == Win ? 3
                              : 1,
                false, page != Pause || mode == 0);
-        label(p, {0, 568, 1040, 44}, note, 18);
+        if (page == Pause)
+            button(p, {350, 568, 340, 52}, QString("道具商城 · %1 金币").arg(player.coins), 13);
+        if (page == Win)
+            label(p, {0, 555, 1040, 42}, QString("通关奖励 +%1 金币 · 余额 %2").arg(winReward).arg(player.coins),
+                  22, t.accent, true);
+        label(p, {0, 631, 1040, 44}, note, 18);
     }
 }

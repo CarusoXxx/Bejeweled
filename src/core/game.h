@@ -113,7 +113,8 @@ void dropAndRefill(GameState &g);
 //   * 能形成消除（或涉及彩虹宝石）时保留交换并返回 true；
 //   * 否则自动换回原状并返回 false。
 // 本函数不修改步数和连锁计数，由调用方负责。
-bool trySwap(GameState &g, int r1, int c1, int r2, int c2);
+// freeSwap 为 true 时允许远距离或不产生匹配的交换（用于商城道具）。
+bool trySwap(GameState &g, int r1, int c1, int r2, int c2, bool freeSwap = false);
 
 // 穷举所有相邻交换，判断棋盘是否已无可行走法（死局）。
 // 场上有彩虹宝石时始终返回 false。

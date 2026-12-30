@@ -1,0 +1,9 @@
+QT += widgets multimedia
+CONFIG += c++17 console
+CONFIG -= app_bundle
+TEMPLATE = app
+TARGET = test_shop_gui
+INCLUDEPATH += ../src/core ../src/gui
+SOURCES += test_shop_gui.cpp ../src/core/game.cpp ../src/core/shop.cpp ../src/gui/ui.cpp ../src/gui/shop_ui.cpp
+HEADERS += ../src/core/game.h ../src/core/shop.h ../src/gui/ui.h
+RESOURCES += ../resources/resources.qrc

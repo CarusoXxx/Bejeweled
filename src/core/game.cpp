@@ -313,11 +313,16 @@ void dropAndRefill(GameState &g)
 }
 
 // ============================================================ 交换
-bool trySwap(GameState &g, int r1, int c1, int r2, int c2)
+bool trySwap(GameState &g, int r1, int c1, int r2, int c2, bool freeSwap)
 {
     if (r1 < 0 || r1 >= ROWS || c1 < 0 || c1 >= COLS ||
         r2 < 0 || r2 >= ROWS || c2 < 0 || c2 >= COLS ||
-        std::abs(r1 - r2) + std::abs(c1 - c2) != 1)
+        (r1 == r2 && c1 == c2) ||
+        (!freeSwap && std::abs(r1 - r2) + std::abs(c1 - c2) != 1))
+        return false;
+    // 自由交换也要有实际变化：同色同类型且不是彩虹时不消耗道具。
+    if (freeSwap && g.board[r1][c1] == g.board[r2][c2] &&
+        g.special[r1][c1] == g.special[r2][c2] && g.special[r1][c1] != RAINBOW)
         return false;
 
     std::swap(g.board[r1][c1], g.board[r2][c2]);
@@ -340,7 +345,7 @@ bool trySwap(GameState &g, int r1, int c1, int r2, int c2)
         return true;
     }
 
-    if (isMatched(g, r1, c1) || isMatched(g, r2, c2))
+    if (freeSwap || isMatched(g, r1, c1) || isMatched(g, r2, c2))
     {
         g.swapA = r1 * COLS + c1;
         g.swapB = r2 * COLS + c2;
